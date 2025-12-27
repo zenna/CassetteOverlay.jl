@@ -20,8 +20,8 @@ methodtable(::UInt, ::Type{<:OverlayPass}) = cassette_overlay_error()
 getpass(args...; kwargs...) = cassette_overlay_error()
 @inline nonoverlay(f, args...) = f(args...)
 @inline nonoverlay_kw(f, kwgroups::Tuple, args...) =
-    Core.kwcall(_merge_kwgroups(kwgroups), f, args...)
-@inline nonoverlay_kw(f, kwargs::NamedTuple, args...) = Core.kwcall(kwargs, f, args...)
+    _kwcall_or_call(f, _merge_kwgroups(kwgroups), args...)
+@inline nonoverlay_kw(f, kwargs::NamedTuple, args...) = _kwcall_or_call(f, kwargs, args...)
 @specialize
 
 @inline _kwgroup_to_namedtuple(kwgroup::NamedTuple) = kwgroup
@@ -33,6 +33,8 @@ getpass(args...; kwargs...) = cassette_overlay_error()
     end
     return kw
 end
+@inline _kwcall_or_call(f, kwargs::NamedTuple, args...) =
+    isempty(kwargs) ? f(args...) : Core.kwcall(kwargs, f, args...)
 
 macro nonoverlay(ex)
     topmod = Core.Compiler._topmod(__module__)
@@ -197,11 +199,11 @@ macro overlaypass(args...)
         @noinline (pass::$PassName)(
             ::typeof(CassetteOverlay.nonoverlay_kw),
             f, kwgroups::Tuple, args...
-        ) = Core.kwcall(CassetteOverlay._merge_kwgroups(kwgroups), f, args...)
+        ) = CassetteOverlay._kwcall_or_call(f, CassetteOverlay._merge_kwgroups(kwgroups), args...)
         @noinline (pass::$PassName)(
             ::typeof(CassetteOverlay.nonoverlay_kw),
             f, kwargs::NamedTuple, args...
-        ) = Core.kwcall(kwargs, f, args...)
+        ) = CassetteOverlay._kwcall_or_call(f, kwargs, args...)
         @specialize
     end
     append!(topblk.args, nonoverlaypass.args)
