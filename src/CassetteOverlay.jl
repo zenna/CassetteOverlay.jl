@@ -12,20 +12,61 @@ abstract type OverlayPass end
 function methodtable end
 function getpass end
 function nonoverlay end
+function nonoverlay_kw end
 
 @nospecialize
 cassette_overlay_error() = error("CassetteOverlay is available via `@overlaypass` macro")
 methodtable(::UInt, ::Type{<:OverlayPass}) = cassette_overlay_error()
 getpass(args...; kwargs...) = cassette_overlay_error()
-nonoverlay(args...; kwargs...) = cassette_overlay_error()
+@inline nonoverlay(f, args...) = f(args...)
+@inline nonoverlay_kw(f, kwgroups::Tuple, args...) =
+    Core.kwcall(_merge_kwgroups(kwgroups), f, args...)
+@inline nonoverlay_kw(f, kwargs::NamedTuple, args...) = Core.kwcall(kwargs, f, args...)
 @specialize
+
+@inline _kwgroup_to_namedtuple(kwgroup::NamedTuple) = kwgroup
+@inline _kwgroup_to_namedtuple(kwgroup::Base.Iterators.Pairs) = Base.merge(NamedTuple(), kwgroup)
+@inline function _merge_kwgroups(kwgroups::Tuple)
+    kw = NamedTuple()
+    for group in kwgroups
+        kw = Base.merge(kw, _kwgroup_to_namedtuple(group))
+    end
+    return kw
+end
 
 macro nonoverlay(ex)
     topmod = Core.Compiler._topmod(__module__)
     f, args, kwargs = Base.destructure_callex(topmod, ex)
-    out = Expr(:call, GlobalRef(@__MODULE__, :nonoverlay))
-    isempty(kwargs) || push!(out.args, Expr(:parameters, kwargs...))
-    push!(out.args, f)
+    if isempty(kwargs)
+        out = Expr(:call, GlobalRef(@__MODULE__, :nonoverlay))
+        push!(out.args, f)
+        append!(out.args, args)
+        return esc(out)
+    end
+    kwgroups = Any[]
+    kwblock = Any[]
+    for kw in kwargs
+        if kw isa Symbol
+            kw = Expr(:kw, kw, kw)
+        end
+        if kw isa Expr && kw.head === :kw
+            push!(kwblock, kw)
+        elseif kw isa Expr && kw.head === :...
+            if !isempty(kwblock)
+                push!(kwgroups, Expr(:tuple, Expr(:parameters, kwblock...)))
+                empty!(kwblock)
+            end
+            push!(kwgroups, kw.args[1])
+        else
+            push!(kwblock, kw)
+        end
+    end
+    if !isempty(kwblock)
+        push!(kwgroups, Expr(:tuple, Expr(:parameters, kwblock...)))
+    end
+    kwtuple = Expr(:tuple, kwgroups...)
+    out = Expr(:call, GlobalRef(@__MODULE__, :nonoverlay_kw))
+    push!(out.args, f, kwtuple)
     append!(out.args, args)
     return esc(out)
 end
@@ -151,12 +192,16 @@ macro overlaypass(args...)
         @nospecialize
         @inline (pass::$PassName)(
             ::$nonoverlaytype,
-            f, args...; kwargs...
-        ) = f(args...; kwargs...)
-        @inline (pass::$PassName)(
-            ::typeof(Core.kwcall),
-            kwargs::Any, ::$nonoverlaytype, fargs...
-        ) = Core.kwcall(kwargs, fargs...)
+            f, args...
+        ) = f(args...)
+        @noinline (pass::$PassName)(
+            ::typeof(CassetteOverlay.nonoverlay_kw),
+            f, kwgroups::Tuple, args...
+        ) = Core.kwcall(CassetteOverlay._merge_kwgroups(kwgroups), f, args...)
+        @noinline (pass::$PassName)(
+            ::typeof(CassetteOverlay.nonoverlay_kw),
+            f, kwargs::NamedTuple, args...
+        ) = Core.kwcall(kwargs, f, args...)
         @specialize
     end
     append!(topblk.args, nonoverlaypass.args)

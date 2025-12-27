@@ -76,4 +76,13 @@ const jl_gensym_ptr = cglobal(:jl_gensym)
 issue41() = @ccall $jl_gensym_ptr()::Ref{Symbol}
 @test pass(issue41) isa Symbol
 
+# Ensure @nonoverlay handles keyword varargs with mixed types under overlay.
+kw_target(; a=1, b=2.0) = (a, b)
+function kw_nonoverlay(; kwargs...)
+    return @nonoverlay kw_target(; kwargs...)
+end
+@test pass() do
+    kw_nonoverlay(a=1, b=2.0)
+end == (1, 2.0)
+
 end
